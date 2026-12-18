@@ -9,6 +9,24 @@ private struct AppFingerprint: Hashable {
     let objectIDs: [AudioObjectID]
 }
 
+/// Everything `activeApps` exposes except the icon; used to skip no-op assignments
+/// (each assignment notifies every observer, e.g. the popup, even when nothing changed).
+private struct AppContentFingerprint: Equatable {
+    let pid: pid_t
+    let objectIDs: [AudioObjectID]
+    let name: String
+    let bundleID: String?
+    let isHelperBacked: Bool
+
+    init(_ app: AudioApp) {
+        pid = app.id
+        objectIDs = app.processObjectIDs
+        name = app.name
+        bundleID = app.bundleID
+        isHelperBacked = app.isHelperBacked
+    }
+}
+
 @Observable
 @MainActor
 final class AudioProcessMonitor: AudioProcessMonitoring {
@@ -80,6 +98,8 @@ final class AudioProcessMonitor: AudioProcessMonitoring {
     private var processListenerBlocks: [AudioObjectID: AudioObjectPropertyListenerBlock] = [:]
     private var monitoredProcesses: Set<AudioObjectID> = []
     private var periodicRefreshTask: Task<Void, Never>?
+    /// Coalesces bursts of HAL notifications (one per helper process) into one refresh.
+    @ObservationIgnored private var listenerRefreshTask: Task<Void, Never>?
 
     private var processListAddress = AudioObjectPropertyAddress(
         mSelector: kAudioHardwarePropertyProcessObjectList,
@@ -92,11 +112,16 @@ final class AudioProcessMonitor: AudioProcessMonitoring {
 
     /// Gets the "responsible" PID for a process using Apple's private API.
     /// This is what Activity Monitor uses to show the correct parent for XPC services.
-    private func getResponsiblePID(for pid: pid_t) -> pid_t? {
+    private static let responsibilityFunc: ResponsibilityFunc? = {
         guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -1), "responsibility_get_pid_responsible_for_pid") else {
             return nil
         }
-        let responsiblePID = unsafeBitCast(symbol, to: ResponsibilityFunc.self)(pid)
+        return unsafeBitCast(symbol, to: ResponsibilityFunc.self)
+    }()
+
+    private func getResponsiblePID(for pid: pid_t) -> pid_t? {
+        guard let responsibilityFunc = Self.responsibilityFunc else { return nil }
+        let responsiblePID = responsibilityFunc(pid)
         return responsiblePID > 0 && responsiblePID != pid ? responsiblePID : nil
     }
 
@@ -149,7 +174,7 @@ final class AudioProcessMonitor: AudioProcessMonitoring {
         // Set up listener first
         processListListenerBlock = { [weak self] numberAddresses, addresses in
             Task { @MainActor [weak self] in
-                self?.refresh()
+                self?.scheduleListenerRefresh()
             }
         }
 
@@ -177,6 +202,8 @@ final class AudioProcessMonitor: AudioProcessMonitoring {
 
         periodicRefreshTask?.cancel()
         periodicRefreshTask = nil
+        listenerRefreshTask?.cancel()
+        listenerRefreshTask = nil
 
         // Remove process list listener
         if let block = processListListenerBlock {
@@ -198,6 +225,18 @@ final class AudioProcessMonitor: AudioProcessMonitoring {
                 guard !Task.isCancelled, let self else { return }
                 self.refresh()
             }
+        }
+    }
+
+    /// Debounced refresh for HAL listener callbacks. A browser starting playback flips
+    /// `isRunning` on several helper processes at once; this runs one scan for the burst.
+    private func scheduleListenerRefresh() {
+        listenerRefreshTask?.cancel()
+        listenerRefreshTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(50))
+            guard !Task.isCancelled, let self else { return }
+            self.listenerRefreshTask = nil
+            self.refresh()
         }
     }
 
@@ -274,7 +313,9 @@ final class AudioProcessMonitor: AudioProcessMonitoring {
             let oldSet = Set(activeApps.map { AppFingerprint(pid: $0.id, objectIDs: $0.processObjectIDs) })
             let newSet = Set(sorted.map { AppFingerprint(pid: $0.id, objectIDs: $0.processObjectIDs) })
 
-            activeApps = sorted
+            if activeApps.map(AppContentFingerprint.init) != sorted.map(AppContentFingerprint.init) {
+                activeApps = sorted
+            }
             if oldSet != newSet {
                 onAppsChanged?(activeApps)
             }
@@ -311,7 +352,7 @@ final class AudioProcessMonitor: AudioProcessMonitoring {
 
         let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
             Task { @MainActor [weak self] in
-                self?.refresh()
+                self?.scheduleListenerRefresh()
             }
         }
 

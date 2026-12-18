@@ -21,7 +21,9 @@ final class AudioEngine {
     let ddcController: DDCController
     #endif
 
-    private var taps: [pid_t: any ProcessTapControlling] = [:]
+    private var taps: [pid_t: any ProcessTapControlling] = [:] {
+        didSet { if !taps.isEmpty { startHealthMonitor() } }  // monitor exits when taps empty
+    }
 
     /// Factory for creating tap controllers. Overridable for testing.
     private let tapFactory: @MainActor (AudioApp, [String], String?) throws -> any ProcessTapControlling
@@ -1938,8 +1940,11 @@ final class AudioEngine {
                 try? await Task.sleep(for: .seconds(2))
                 guard !Task.isCancelled, let self else { return }
 
-                // Skip entirely when no taps exist — avoids unnecessary work at idle (#176)
-                guard !self.taps.isEmpty else { continue }
+                // No taps: stop waking up; the `taps` didSet restarts the monitor (#176)
+                guard !self.taps.isEmpty else {
+                    self.healthMonitorTask = nil
+                    return
+                }
 
                 let now = Date()
 
