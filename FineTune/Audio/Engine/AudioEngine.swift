@@ -62,6 +62,12 @@ final class AudioEngine {
     private var outputPriorityState: PriorityState = .stable
     private var inputPriorityState: PriorityState = .stable
 
+    /// A paired Bluetooth device the user asked to connect *and* switch to.
+    /// Consumed in `handleDeviceConnected` once the device appears in CoreAudio and is alive.
+    private var pendingBluetoothSwitch: (mac: String, name: String, requestedAt: Date)?
+    /// Connect timeout (12s) plus headroom for the BT audio profile handshake.
+    private let pendingBluetoothSwitchTimeout: TimeInterval = 30
+
     /// Grace period for auto-switch detection (wired devices)
     private let autoSwitchGracePeriod: TimeInterval = 2.0
 
@@ -893,6 +899,26 @@ final class AudioEngine {
         return true
     }
 
+    /// Connects a paired-but-disconnected Bluetooth device (e.g. AirPods in use by
+    /// another Apple device) and makes it the default output once CoreAudio sees it.
+    func connectAndSwitch(to device: PairedBluetoothDevice) {
+        pendingBluetoothSwitch = (mac: device.id, name: device.name, requestedAt: Date())
+        bluetoothDeviceMonitor.connect(device: device)
+    }
+
+    /// CoreAudio Bluetooth UIDs start with the MAC address ("38-EC-0D-…:output"), so
+    /// compare hex digits only; fall back to the device name if the format differs.
+    private func matchesPendingBluetoothSwitch(uid: String, name: String) -> Bool {
+        guard let pending = pendingBluetoothSwitch else { return false }
+        guard Date().timeIntervalSince(pending.requestedAt) < pendingBluetoothSwitchTimeout else {
+            pendingBluetoothSwitch = nil
+            return false
+        }
+        let macHex = pending.mac.lowercased().filter(\.isHexDigit)
+        let uidHex = uid.lowercased().filter(\.isHexDigit)
+        return (macHex.count == 12 && uidHex.hasPrefix(macHex)) || name == pending.name
+    }
+
     /// Sets the output device for an app.
     /// - Parameters:
     ///   - app: The app to route
@@ -1516,6 +1542,29 @@ final class AudioEngine {
             if settingsManager.appSettings.showDeviceDisconnectAlerts {
                 showReconnectNotification(deviceName: deviceName, affectedApps: affectedApps)
             }
+        }
+
+        // The user picked this device from the paired list: it becomes the default
+        // regardless of priority. If it isn't alive yet, fall through — the alive
+        // watcher installed below re-runs this method once it is.
+        if let device = deviceMonitor.device(for: deviceUID),
+           matchesPendingBluetoothSwitch(uid: deviceUID, name: deviceName),
+           isAliveCheck(device.id) {
+            pendingBluetoothSwitch = nil
+            if case .pendingAutoSwitch(_, let oldTask) = outputPriorityState {
+                oldTask.cancel()
+            }
+            outputPriorityState = .stable
+            lastAutoSwitchOverrideTime = nil
+            if deviceVolumeMonitor.defaultDeviceUID == deviceUID {
+                // macOS already switched; no HAL write, so no echo to register.
+                lastConfirmedDefaultUID = deviceUID
+                routeFollowsDefaultApps(to: deviceUID)
+            } else {
+                setDefaultOutputDevice(device.id)
+            }
+            logger.info("Switched output to \(deviceName) after user-initiated Bluetooth connect")
+            return
         }
 
         // Only override the default if the newly connected device IS the highest-priority

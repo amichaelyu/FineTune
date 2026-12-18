@@ -523,25 +523,8 @@ struct MenuBarPopupView: View {
                             .foregroundStyle(.secondary)
                             .padding(.top, DesignTokens.Spacing.xs)
                     } else {
-                        // Filter out any device already in the output list (handles
-                        // IOBluetooth/CoreAudio timing desync where both report the device).
-                        let connectedNames = Set(editableDeviceOrder.map(\.name))
-                        let filteredPaired = pairedDevices.filter { !connectedNames.contains($0.name) }
-                        if !filteredPaired.isEmpty {
-                            SectionHeader(title: "Paired")
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.top, DesignTokens.Spacing.xs)
-
-                            ForEach(filteredPaired) { device in
-                                PairedDeviceRow(
-                                    device: device,
-                                    isConnecting: audioEngine.bluetoothDeviceMonitor.connectingIDs.contains(device.id),
-                                    errorMessage: audioEngine.bluetoothDeviceMonitor.connectionErrors[device.id],
-                                    onConnect: {
-                                        audioEngine.bluetoothDeviceMonitor.connect(device: device)
-                                    }
-                                )
-                            }
+                        pairedDevicesSection(connectedDevices: editableDeviceOrder) { device in
+                            audioEngine.bluetoothDeviceMonitor.connect(device: device)
                         }
                     }
                 }
@@ -624,6 +607,38 @@ struct MenuBarPopupView: View {
                     .id(PopupKeyboardNavModel.RowID.device(uid: device.uid))
                 }
 
+                // Paired-but-disconnected Bluetooth devices (e.g. AirPods in use by
+                // an iPhone): Connect pulls them over and switches output to them.
+                if isBluetoothOn {
+                    pairedDevicesSection(connectedDevices: sortedDevices) { device in
+                        audioEngine.connectAndSwitch(to: device)
+                    }
+                }
+            }
+        }
+    }
+
+    /// "Paired" header plus a row per paired Bluetooth audio device not already in
+    /// `connectedDevices` (matched by name to absorb IOBluetooth/CoreAudio timing desync).
+    @ViewBuilder
+    private func pairedDevicesSection(
+        connectedDevices: [AudioDevice],
+        onConnect: @escaping (PairedBluetoothDevice) -> Void
+    ) -> some View {
+        let connectedNames = Set(connectedDevices.map(\.name))
+        let filteredPaired = pairedDevices.filter { !connectedNames.contains($0.name) }
+        if !filteredPaired.isEmpty {
+            SectionHeader(title: "Paired")
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.top, DesignTokens.Spacing.xs)
+
+            ForEach(filteredPaired) { device in
+                PairedDeviceRow(
+                    device: device,
+                    isConnecting: audioEngine.bluetoothDeviceMonitor.connectingIDs.contains(device.id),
+                    errorMessage: audioEngine.bluetoothDeviceMonitor.connectionErrors[device.id],
+                    onConnect: { onConnect(device) }
+                )
             }
         }
     }
