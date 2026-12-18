@@ -1,7 +1,9 @@
 // FineTune/Views/Rows/AppRowWithLevelPolling.swift
 import SwiftUI
 
-/// App row that polls audio levels at regular intervals
+/// App row that polls audio levels at regular intervals.
+/// Polling runs on the shared `AudioLevelTicker`; the level lives in an
+/// `AudioLevelMeter` that only the meter view observes, so ticks don't re-render the row.
 struct AppRowWithLevelPolling: View {
     let app: AudioApp
     let volume: Float
@@ -35,8 +37,7 @@ struct AppRowWithLevelPolling: View {
     let onEQToggle: () -> Void
     let isFocused: Bool
 
-    @State private var displayLevel: Float = 0
-    @State private var levelTimer: Timer?
+    @State private var levelMeter = AudioLevelMeter()
 
     init(
         app: AudioApp,
@@ -108,7 +109,7 @@ struct AppRowWithLevelPolling: View {
         AppRow(
             app: app,
             volume: volume,
-            audioLevel: displayLevel,
+            levelMeter: levelMeter,
             devices: devices,
             deviceIconOverrides: deviceIconOverrides,
             selectedDeviceUID: selectedDeviceUID,
@@ -150,27 +151,20 @@ struct AppRowWithLevelPolling: View {
                 startLevelPolling()
             } else {
                 stopLevelPolling()
-                displayLevel = 0  // Reset meter when hidden
+                levelMeter.update(rawLevel: 0)  // Reset meter when hidden
             }
         }
     }
 
     private func startLevelPolling() {
-        // Guard against duplicate timers
-        guard levelTimer == nil else { return }
-
-        levelTimer = Timer.scheduledTimer(
-            withTimeInterval: DesignTokens.Timing.vuMeterUpdateInterval,
-            repeats: true
-        ) { _ in
-            MainActor.assumeIsolated {
-                displayLevel = getAudioLevel()
-            }
+        let meter = levelMeter
+        let getAudioLevel = getAudioLevel
+        AudioLevelTicker.shared.subscribe(meter) {
+            meter.update(rawLevel: getAudioLevel())
         }
     }
 
     private func stopLevelPolling() {
-        levelTimer?.invalidate()
-        levelTimer = nil
+        AudioLevelTicker.shared.unsubscribe(levelMeter)
     }
 }

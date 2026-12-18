@@ -7,6 +7,8 @@ struct AppRow: View {
     let app: AudioApp
     let volume: Float  // Linear gain 0-1 (boost applied separately)
     let audioLevel: Float
+    /// Live level source; when set it overrides `audioLevel` and redraws only the meter.
+    let levelMeter: AudioLevelMeter?
     let devices: [AudioDevice]
     let deviceIconOverrides: [String: String]
     let selectedDeviceUID: String  // For single mode
@@ -42,6 +44,7 @@ struct AppRow: View {
         app: AudioApp,
         volume: Float,
         audioLevel: Float = 0,
+        levelMeter: AudioLevelMeter? = nil,
         devices: [AudioDevice],
         deviceIconOverrides: [String: String] = [:],
         selectedDeviceUID: String,
@@ -73,6 +76,7 @@ struct AppRow: View {
         self.app = app
         self.volume = volume
         self.audioLevel = audioLevel
+        self.levelMeter = levelMeter
         self.devices = devices
         self.deviceIconOverrides = deviceIconOverrides
         self.selectedDeviceUID = selectedDeviceUID
@@ -109,7 +113,11 @@ struct AppRow: View {
             // Header: Main row content (always visible)
             HStack(spacing: DesignTokens.Spacing.sm) {
                 // VU Meter
-                VUMeter(level: audioLevel, isMuted: isMutedExternal || volume == 0)
+                if let levelMeter {
+                    LiveVUMeter(meter: levelMeter, isMuted: isMutedExternal || volume == 0)
+                } else {
+                    VUMeter(level: audioLevel, isMuted: isMutedExternal || volume == 0)
+                }
 
                 // App icon - clickable to activate app
                 Button(action: onAppActivate) {

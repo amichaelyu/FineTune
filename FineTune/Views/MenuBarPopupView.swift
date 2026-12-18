@@ -46,8 +46,9 @@ struct MenuBarPopupView: View {
     /// Debounce EQ toggle to prevent rapid clicks during animation
     @State private var isEQAnimating = false
 
-    /// Track popup visibility to pause VU meter polling when hidden
-    @State private var isPopupVisible = true
+    /// Track popup visibility to pause VU meter polling when hidden.
+    /// Starts false: FluidMenuBarExtra builds this view at launch while the window is hidden.
+    @State private var isPopupVisible = false
 
     /// Error message shown when AutoEQ profile import fails
     @State private var autoEQImportError: String?
