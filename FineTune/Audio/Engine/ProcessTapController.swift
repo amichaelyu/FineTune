@@ -801,14 +801,28 @@ final class ProcessTapController: ProcessTapControlling {
     /// Safe to call multiple times - subsequent calls are no-ops.
     private var _invalidating = false
     func invalidate() {
+        invalidate(keepAliveUntilTornDown: true)
+    }
+
+    /// - Parameter keepAliveUntilTornDown: Hold a strong reference to `self` until both
+    ///   IO procs are stopped. The IO proc block upgrades its weak `self` for the length of
+    ///   each callback; without this, a caller dropping its last reference mid-callback makes
+    ///   the HAL I/O thread perform the final release, and `isolated deinit` would then
+    ///   allocate a main-actor job on the real-time thread. Must be false from `deinit`.
+    private func invalidate(keepAliveUntilTornDown: Bool) {
         guard beginInvalidation() else { return }
         defer { endInvalidation() }
+
+        var keepAlive: (@Sendable () -> Void)?
+        if keepAliveUntilTornDown {
+            keepAlive = { [self] in withExtendedLifetime(self) {} }
+        }
 
         // destroyAsync() captures IDs, clears instance state immediately,
         // then dispatches blocking teardown to a background queue.
         // Safe even if activate() is called again before cleanup completes.
-        secondaryResources.destroyAsync()
-        primaryResources.destroyAsync()
+        secondaryResources.destroyAsync(completion: keepAlive)
+        primaryResources.destroyAsync(completion: keepAlive)
 
         logger.info("Tap invalidated for \(self.app.name)")
     }
@@ -868,7 +882,7 @@ final class ProcessTapController: ProcessTapControlling {
     }
 
     isolated deinit {
-        invalidate()
+        invalidate(keepAliveUntilTornDown: false)
     }
 
     // MARK: - Crossfade Operations
