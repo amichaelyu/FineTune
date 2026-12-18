@@ -65,8 +65,10 @@ final class AudioEngine {
     /// A paired Bluetooth device the user asked to connect *and* switch to.
     /// Consumed in `handleDeviceConnected` once the device appears in CoreAudio and is alive.
     private var pendingBluetoothSwitch: (mac: String, name: String, requestedAt: Date)?
-    /// Connect timeout (12s) plus headroom for the BT audio profile handshake.
-    private let pendingBluetoothSwitchTimeout: TimeInterval = 30
+    /// Covers the worst connect path: openConnection() timing out (~20s), the connect
+    /// timeout after it (30s), and the audio profile handshake. AirPods taken over from
+    /// an iPhone were seen appearing in CoreAudio 33s after the click.
+    private let pendingBluetoothSwitchTimeout: TimeInterval = 90
 
     /// Grace period for auto-switch detection (wired devices)
     private let autoSwitchGracePeriod: TimeInterval = 2.0

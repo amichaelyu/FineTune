@@ -47,7 +47,8 @@ final class BluetoothDeviceMonitor {
     /// In-flight refresh task — cancelled on each new refresh to avoid stacking.
     private var refreshTask: Task<Void, Never>?
 
-    private let connectTimeoutSeconds: Double = 12
+    /// Counted from when openConnection() returns, which itself can take ~20s.
+    private let connectTimeoutSeconds: Double = 30
 
     // MARK: - A2DP / HFP SDP UUIDs
 
@@ -149,7 +150,10 @@ final class BluetoothDeviceMonitor {
                 return btDevice.openConnection()
             }
 
-            if result != kIOReturnSuccess {
+            // openConnection() blocks for at most ~20s. AirPods taken over from another
+            // Apple device often need longer and keep connecting after it times out, so
+            // a timeout means "still connecting", not failure.
+            if result != kIOReturnSuccess && result != kIOReturnTimeout {
                 logger.error("\(device.name): openConnection failed (IOReturn \(result))")
                 finishConnecting(mac: mac, error: "Couldn't connect")
                 return
