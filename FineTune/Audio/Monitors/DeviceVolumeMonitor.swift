@@ -276,8 +276,8 @@ final class DeviceVolumeMonitor: DeviceVolumeProviding {
 
         startObservingInputDeviceList()
 
-        // Read initial alert volume
-        refreshAlertVolume()
+        // Alert volume is read lazily by the Settings > Audio tab (the only reader);
+        // compiling and running the AppleScript at launch would only slow startup.
 
         // Validate system sound state matches persisted preference
         validateSystemSoundState()
@@ -691,13 +691,20 @@ final class DeviceVolumeMonitor: DeviceVolumeProviding {
     func refreshAlertVolume() {
         guard alertVolumeDebounceTask == nil else { return }
 
-        let script = NSAppleScript(source: "get alert volume of (get volume settings)")
         var error: NSDictionary?
-        if let result = script?.executeAndReturnError(&error) {
+        if let result = alertVolumeScript?.executeAndReturnError(&error) {
             let pct = Int(result.int32Value)
-            alertVolume = Float(pct) / 100.0
+            let newVolume = Float(pct) / 100.0
+            if newVolume != alertVolume { alertVolume = newVolume }
         }
     }
+
+    /// Compiled once and reused: this runs every 2 s while the Audio settings tab is open.
+    @ObservationIgnored private lazy var alertVolumeScript: NSAppleScript? = {
+        let script = NSAppleScript(source: "get alert volume of (get volume settings)")
+        script?.compileAndReturnError(nil)
+        return script
+    }()
 
     /// Sets the system alert volume (same as System Settings > Sound > Alert volume).
     /// Updates the local property immediately for responsive UI, then debounces the

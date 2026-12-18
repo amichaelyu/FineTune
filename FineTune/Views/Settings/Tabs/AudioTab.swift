@@ -126,8 +126,8 @@ struct AudioTab: View {
             .task {
                 // No CoreAudio listener for alert volume — must poll via AppleScript.
                 while !Task.isCancelled {
-                    try? await Task.sleep(for: .seconds(2))
                     deviceVolumeMonitor.refreshAlertVolume()
+                    try? await Task.sleep(for: .seconds(2))
                 }
             }
         }
