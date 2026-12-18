@@ -30,11 +30,19 @@ final class EQProcessor: BiquadProcessor, @unchecked Sendable {
 
     /// Update EQ settings (call from main thread).
     func updateSettings(_ settings: EQSettings) {
-        setEnabled(settings.isEnabled)
         _currentSettings = settings
+        let gains = settings.clampedGains
+
+        // A 0 dB peaking section is an exact identity, so a flat curve (the default for
+        // every app) is bypassed instead of running 10 sections per channel per buffer.
+        let shouldProcess = settings.isEnabled && gains.contains { $0 != 0 }
+        let wasProcessing = isEnabled
+        if !shouldProcess {
+            setEnabled(false)
+        }
 
         let coefficients = BiquadMath.coefficientsForAllBands(
-            gains: settings.clampedGains,
+            gains: gains,
             sampleRate: sampleRate
         )
 
@@ -44,9 +52,16 @@ final class EQProcessor: BiquadProcessor, @unchecked Sendable {
 
         swapSetup(newSetup)
 
-        // Note: Do NOT reset delay buffers here - the filter naturally adapts to new
-        // coefficients using existing state, producing smooth transitions without clicks.
-        // Delay buffers are only reset on init and sample rate changes.
+        // Note: Do NOT reset delay buffers while processing — the filter naturally adapts
+        // to new coefficients using existing state, producing smooth transitions without
+        // clicks. Only when resuming from bypass is the state stale (left over from the last
+        // time the EQ ran), so clear it before re-enabling.
+        if shouldProcess {
+            if !wasProcessing {
+                resetDelayBuffers()
+            }
+            setEnabled(true)
+        }
     }
 
     // MARK: - BiquadProcessor Overrides
