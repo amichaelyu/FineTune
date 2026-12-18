@@ -384,7 +384,7 @@ final class AudioEngine {
 
         deviceMonitor.onDeviceConnected = { [weak self] deviceUID, deviceName in
             self?.handleDeviceConnected(deviceUID, name: deviceName)
-            self?.bluetoothDeviceMonitor.notifyDeviceAppearedInCoreAudio()
+            self?.bluetoothDeviceMonitor.notifyDeviceAppearedInCoreAudio(uid: deviceUID)
         }
 
         deviceMonitor.onInputDeviceDisconnected = { [weak self] deviceUID, deviceName in
@@ -908,17 +908,16 @@ final class AudioEngine {
         bluetoothDeviceMonitor.connect(device: device)
     }
 
-    /// CoreAudio Bluetooth UIDs start with the MAC address ("38-EC-0D-…:output"), so
-    /// compare hex digits only; fall back to the device name if the format differs.
+    /// Matches by Bluetooth address in the CoreAudio UID, falling back to the device
+    /// name if the UID format differs.
     private func matchesPendingBluetoothSwitch(uid: String, name: String) -> Bool {
         guard let pending = pendingBluetoothSwitch else { return false }
         guard Date().timeIntervalSince(pending.requestedAt) < pendingBluetoothSwitchTimeout else {
             pendingBluetoothSwitch = nil
             return false
         }
-        let macHex = pending.mac.lowercased().filter(\.isHexDigit)
-        let uidHex = uid.lowercased().filter(\.isHexDigit)
-        return (macHex.count == 12 && uidHex.hasPrefix(macHex)) || name == pending.name
+        return PairedBluetoothDevice.mac(pending.mac, matchesAudioDeviceUID: uid)
+            || name == pending.name
     }
 
     /// Sets the output device for an app.

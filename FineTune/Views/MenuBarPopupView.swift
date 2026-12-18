@@ -523,7 +523,7 @@ struct MenuBarPopupView: View {
                             .foregroundStyle(.secondary)
                             .padding(.top, DesignTokens.Spacing.xs)
                     } else {
-                        pairedDevicesSection(connectedDevices: editableDeviceOrder) { device in
+                        pairedDevicesSection { device in
                             audioEngine.bluetoothDeviceMonitor.connect(device: device)
                         }
                     }
@@ -610,7 +610,7 @@ struct MenuBarPopupView: View {
                 // Paired-but-disconnected Bluetooth devices (e.g. AirPods in use by
                 // an iPhone): Connect pulls them over and switches output to them.
                 if isBluetoothOn {
-                    pairedDevicesSection(connectedDevices: sortedDevices) { device in
+                    pairedDevicesSection { device in
                         audioEngine.connectAndSwitch(to: device)
                     }
                 }
@@ -618,15 +618,20 @@ struct MenuBarPopupView: View {
         }
     }
 
-    /// "Paired" header plus a row per paired Bluetooth audio device not already in
-    /// `connectedDevices` (matched by name to absorb IOBluetooth/CoreAudio timing desync).
+    /// "Paired" header plus a row per paired Bluetooth audio device that has no CoreAudio
+    /// output, hidden ones included (a hidden device is still connected, not "paired").
+    /// Matched by Bluetooth address in the UID, or by name to absorb IOBluetooth/CoreAudio
+    /// timing desync.
     @ViewBuilder
     private func pairedDevicesSection(
-        connectedDevices: [AudioDevice],
         onConnect: @escaping (PairedBluetoothDevice) -> Void
     ) -> some View {
-        let connectedNames = Set(connectedDevices.map(\.name))
-        let filteredPaired = pairedDevices.filter { !connectedNames.contains($0.name) }
+        let outputs = audioEngine.outputDevices
+        let outputNames = Set(outputs.map(\.name))
+        let filteredPaired = pairedDevices.filter { paired in
+            !outputNames.contains(paired.name)
+                && !outputs.contains { paired.matches(audioDeviceUID: $0.uid) }
+        }
         if !filteredPaired.isEmpty {
             SectionHeader(title: "Paired")
                 .frame(maxWidth: .infinity, alignment: .leading)

@@ -17,7 +17,9 @@ final class BluetoothDeviceMonitor {
     /// Whether the Bluetooth hardware is powered on.
     private(set) var isBluetoothOn: Bool = false
 
-    /// Paired-but-disconnected audio BT devices, sorted by name.
+    /// Paired audio BT devices, sorted by name, whether or not they're linked. The
+    /// popup hides the ones that already have a CoreAudio output; the rest are either
+    /// disconnected or linked without being the audio route (AirPods held by an iPhone).
     private(set) var pairedDevices: [PairedBluetoothDevice] = []
 
     /// MAC addresses currently in-flight (spinner shown).
@@ -109,9 +111,8 @@ final class BluetoothDeviceMonitor {
                 return
             }
 
-            let connectingSnapshot = connectingIDs
             let rawDevices = await Self.runOnBTQueue {
-                Self.fetchPairedAudioDevices(excludingConnectingIDs: connectingSnapshot)
+                Self.fetchPairedAudioDevices()
             }
             guard !Task.isCancelled else { return }
 
@@ -147,6 +148,12 @@ final class BluetoothDeviceMonitor {
                 guard let btDevice = IOBluetoothDevice(addressString: mac) else {
                     return kIOReturnNotFound
                 }
+                // Already linked but not the audio route (it has no CoreAudio output, or
+                // it wouldn't be listed): openConnection() returns success without
+                // bringing audio up, so reconnect from scratch.
+                if btDevice.isConnected() {
+                    Self.dropLink(btDevice)
+                }
                 return btDevice.openConnection()
             }
 
@@ -160,41 +167,22 @@ final class BluetoothDeviceMonitor {
             }
 
             // openConnection() is asynchronous — success detected when the device
-            // appears in CoreAudio and notifyDeviceAppearedInCoreAudio() is called.
+            // appears in CoreAudio and notifyDeviceAppearedInCoreAudio(uid:) is called.
             startConnectTimeout(mac: mac, name: device.name)
         }
     }
 
-    /// Called when a new CoreAudio output device appears.
-    /// Always refreshes the paired list so auto-connected devices (not initiated
-    /// via FineTune) are removed. If a FineTune-initiated connection is in flight,
-    /// clears the connecting state for devices that succeeded.
-    func notifyDeviceAppearedInCoreAudio() {
-        if !connectingIDs.isEmpty {
-            Task {
-                let stillDisconnected = await Self.runOnBTQueue {
-                    let allPaired = IOBluetoothDevice.pairedDevices() as? [IOBluetoothDevice] ?? []
-                    return Set(allPaired.filter { !$0.isConnected() }.compactMap { $0.addressString })
-                }
-
-                // Clear connecting state for devices that actually connected
-                for mac in connectingIDs {
-                    if !stillDisconnected.contains(mac) {
-                        logger.debug("Device \(mac) connected; clearing in-flight state")
-                        timeoutTasks[mac]?.cancel()
-                        timeoutTasks.removeValue(forKey: mac)
-                        connectingIDs.remove(mac)
-                        pairedDevices.removeAll { $0.id == mac }
-                    }
-                }
-
-                refresh()
-            }
-        } else {
-            // Auto-connected device (not via FineTune) — still need to refresh
-            // so the device is removed from the paired list.
-            refresh()
+    /// Called when a new CoreAudio output device appears. Clears the in-flight state of
+    /// the paired device it belongs to, then refreshes so devices that connected on
+    /// their own (not via FineTune) drop out of the list too.
+    func notifyDeviceAppearedInCoreAudio(uid: String) {
+        for mac in connectingIDs where PairedBluetoothDevice.mac(mac, matchesAudioDeviceUID: uid) {
+            logger.debug("Device \(mac) connected; clearing in-flight state")
+            timeoutTasks[mac]?.cancel()
+            timeoutTasks.removeValue(forKey: mac)
+            connectingIDs.remove(mac)
         }
+        refresh()
     }
 
     // MARK: - IOBluetooth Queue Helper
@@ -213,6 +201,16 @@ final class BluetoothDeviceMonitor {
         }
     }
 
+    /// Runs on btQueue. Closes the baseband link and waits (up to 5s) for it to go
+    /// down, plus a moment for the device to settle; reconnecting sooner is a no-op.
+    private nonisolated static func dropLink(_ device: IOBluetoothDevice) {
+        _ = device.closeConnection()
+        for _ in 0..<50 where device.isConnected() {
+            Thread.sleep(forTimeInterval: 0.1)
+        }
+        Thread.sleep(forTimeInterval: 1.0)
+    }
+
     // MARK: - Background IOBluetooth Work
 
     /// Sendable snapshot of a paired device — transfers safely across actor boundaries.
@@ -222,10 +220,10 @@ final class BluetoothDeviceMonitor {
         let iconName: String
     }
 
-    /// Runs on btQueue. Returns filtered, sorted paired audio devices.
-    private nonisolated static func fetchPairedAudioDevices(
-        excludingConnectingIDs connectingIDs: Set<String>
-    ) -> [RawPairedDevice] {
+    /// Runs on btQueue. Returns paired A2DP/HFP devices, sorted by name. Linked devices
+    /// are included: AirPods can hold a link to the Mac without being its audio route,
+    /// and then they have no CoreAudio device to pick.
+    private nonisolated static func fetchPairedAudioDevices() -> [RawPairedDevice] {
         guard let all = IOBluetoothDevice.pairedDevices() as? [IOBluetoothDevice] else {
             return []
         }
@@ -233,11 +231,8 @@ final class BluetoothDeviceMonitor {
         var result: [RawPairedDevice] = []
 
         for device in all {
-            guard !device.isConnected() else { continue }
-
             let mac = device.addressString ?? ""
             guard !mac.isEmpty else { continue }
-            guard !connectingIDs.contains(mac) else { continue }
 
             let hasA2DP = device.getServiceRecord(for: a2dpSinkUUID) != nil
             let hasHFP = device.getServiceRecord(for: hfpUUID) != nil
