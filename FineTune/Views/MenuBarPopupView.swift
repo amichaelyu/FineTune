@@ -786,14 +786,13 @@ struct MenuBarPopupView: View {
 
     /// Edit mode content for apps: simplified rows with eye toggle + hidden section at bottom.
     private let appEditColumns = [
-        GridItem(.flexible(), spacing: DesignTokens.Spacing.xs),
         GridItem(.flexible(), spacing: DesignTokens.Spacing.xs)
     ]
 
     @ViewBuilder
     private var appEditModeContent: some View {
         VStack(alignment: .leading, spacing: DesignTokens.Spacing.xs) {
-            // Visible apps in 2-column grid
+            // Visible apps in a single-column list
             LazyVGrid(columns: appEditColumns, spacing: DesignTokens.Spacing.xs) {
                 ForEach(audioEngine.displayableApps) { displayableApp in
                     switch displayableApp {
