@@ -13,14 +13,16 @@ final class LoudnessDetector: @unchecked Sendable {
     private var settings: LoudnessEqualizerSettings
     private var sampleRate: Float
 
-    // Ring buffer (stores squared samples)
-    private var ringBuffer: [Float]
+    // Ring buffer (stores squared samples). A raw buffer rather than [Float]: ingest()
+    // runs once per sample on the audio thread, and Array element writes add bounds and
+    // copy-on-write uniqueness checks to every call.
+    private let ringBuffer: UnsafeMutablePointer<Float>
     private var writeIndex: Int = 0
     private var hopCounter: Int = 0
     private var runningSquareSum: Float = 0
 
     // Derived sizes
-    private var windowSamples: Int
+    private let windowSamples: Int
     private var inverseWindowSamples: Float
     private var hopSamples: Int
 
@@ -44,7 +46,8 @@ final class LoudnessDetector: @unchecked Sendable {
         let hs = Int(settings.analysisHopMs / 1000 * sampleRate)
         hopSamples = max(hs, 1)
 
-        ringBuffer = [Float](repeating: 0, count: windowSamples)
+        ringBuffer = UnsafeMutablePointer<Float>.allocate(capacity: windowSamples)
+        ringBuffer.initialize(repeating: 0, count: windowSamples)
 
         attackCoeff = LoudnessEqualizerMath.timeConstantCoefficient(
             timeMs: settings.detectorAttackMs,
@@ -61,19 +64,23 @@ final class LoudnessDetector: @unchecked Sendable {
     /// Ingest one K-weighted sample. Returns a new smoothed level (dB) when a
     /// hop boundary is reached, otherwise returns nil.
     /// RT-safe: no allocations, no logging, no ObjC.
+    @inline(__always)
     func ingest(weightedSample: Float) -> Float? {
         // Update running sum: subtract old squared value, store new squared value, add it
-        runningSquareSum -= ringBuffer[writeIndex]
-        ringBuffer[writeIndex] = weightedSample * weightedSample
-        runningSquareSum += ringBuffer[writeIndex]
+        let index = writeIndex
+        let squared = weightedSample * weightedSample
+        var sum = runningSquareSum
+        sum -= ringBuffer[index]
+        ringBuffer[index] = squared
+        sum += squared
+        runningSquareSum = sum
 
-        writeIndex += 1
-        if writeIndex == windowSamples {
-            writeIndex = 0
-        }
+        let nextIndex = index + 1
+        writeIndex = nextIndex == windowSamples ? 0 : nextIndex
 
-        hopCounter += 1
-        if hopCounter >= hopSamples {
+        let nextHop = hopCounter + 1
+        hopCounter = nextHop
+        if nextHop >= hopSamples {
             hopCounter = 0
             let meanSquare = runningSquareSum * inverseWindowSamples
             let levelDb = LoudnessEqualizerMath.meanSquareToDb(meanSquare)
@@ -98,10 +105,13 @@ final class LoudnessDetector: @unchecked Sendable {
 
     // MARK: - Reset
 
+    deinit {
+        ringBuffer.deinitialize(count: windowSamples)
+        ringBuffer.deallocate()
+    }
+
     func reset() {
-        for i in 0..<ringBuffer.count {
-            ringBuffer[i] = 0
-        }
+        ringBuffer.update(repeating: 0, count: windowSamples)
         writeIndex = 0
         hopCounter = 0
         runningSquareSum = 0
