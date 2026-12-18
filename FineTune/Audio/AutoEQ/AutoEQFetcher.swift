@@ -14,6 +14,9 @@ final class AutoEQFetcher {
     private(set) var catalogState: FetchState = .idle
     private(set) var catalog: [AutoEQCatalogEntry] = []
 
+    /// Called after `catalog` is replaced (cache load or GitHub refresh).
+    @ObservationIgnored var onCatalogUpdated: (() -> Void)?
+
     private let logger = Logger(subsystem: "com.finetuneapp.FineTune", category: "AutoEQFetcher")
 
     // MARK: - URLs
@@ -23,12 +26,12 @@ final class AutoEQFetcher {
 
     // MARK: - Cache Paths
 
-    private static var cacheDirectory: URL {
+    private nonisolated static var cacheDirectory: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
             .appendingPathComponent("FineTune")
     }
 
-    private static var catalogCacheURL: URL {
+    private nonisolated static var catalogCacheURL: URL {
         cacheDirectory.appendingPathComponent("autoeq-catalog.json")
     }
 
@@ -37,7 +40,7 @@ final class AutoEQFetcher {
     }
 
     /// Source priority for deduplication (lower index = preferred).
-    private static let sourcePriority = [
+    private nonisolated static let sourcePriority = [
         "oratory1990", "crinacle", "Rtings", "Innerfidelity", "Super Review", "Headphone.com Legacy"
     ]
 
@@ -49,10 +52,15 @@ final class AutoEQFetcher {
     /// Load catalog from cache first, then refresh from GitHub in the background.
     func loadCatalog() async {
         // Try cached catalog first
-        if let cached = loadCatalogFromCache() {
+        // ~6k entries / ~1 MB of JSON: decode off the main thread (runs at launch).
+        let logger = self.logger
+        if let cached = await Task.detached(priority: .utility, operation: {
+            Self.loadCatalogFromCache(logger: logger)
+        }).value {
             catalog = cached
             catalogState = .loaded
             logger.info("Loaded \(cached.count) catalog entries from cache")
+            onCatalogUpdated?()
 
             // Refresh in background if cache is stale
             if isCatalogCacheStale() {
@@ -84,14 +92,17 @@ final class AutoEQFetcher {
                 return
             }
 
-            let entries = Self.parseIndexMarkdown(text)
+            let logger = self.logger
+            let entries = await Task.detached(priority: .utility) {
+                let entries = Self.parseIndexMarkdown(text)
+                Self.saveCatalogToCache(entries, logger: logger)
+                return entries
+            }.value
 
             catalog = entries
             catalogState = .loaded
             logger.info("Fetched \(entries.count) catalog entries from GitHub")
-
-            // Cache to disk
-            saveCatalogToCache(entries)
+            onCatalogUpdated?()
         } catch {
             // Keep existing cached catalog if we have one
             if catalog.isEmpty {
@@ -168,7 +179,7 @@ final class AutoEQFetcher {
 
     /// Parse INDEX.md markdown into catalog entries with deduplication.
     /// Keeps the highest-priority source for each headphone name.
-    static func parseIndexMarkdown(_ text: String) -> [AutoEQCatalogEntry] {
+    nonisolated static func parseIndexMarkdown(_ text: String) -> [AutoEQCatalogEntry] {
         // Pattern: - [Name](./relative/path) by Source
         // or:      - [Name](./relative/path) by Source on Rig
         let lines = text.components(separatedBy: .newlines)
@@ -200,7 +211,7 @@ final class AutoEQFetcher {
     /// Parse a single INDEX.md line into a catalog entry.
     /// Handles headphone names with parentheses (e.g., "64 Audio A12t (m15 Apex module)")
     /// by using `](` and `) by ` as structural boundaries instead of bare `(` / `)`.
-    private static func parseCatalogLine(_ line: String) -> AutoEQCatalogEntry? {
+    private nonisolated static func parseCatalogLine(_ line: String) -> AutoEQCatalogEntry? {
         // Format: "- [Name](./relative/path%20encoded) by Source on Rig"
         let trimmed = line.trimmingCharacters(in: .whitespaces)
         guard trimmed.hasPrefix("- [") else { return nil }
@@ -245,11 +256,11 @@ final class AutoEQFetcher {
         return AutoEQCatalogEntry(id: id, name: name, measuredBy: measuredBy, relativePath: relativePath)
     }
 
-    private static func sourcePriorityIndex(_ source: String) -> Int {
+    private nonisolated static func sourcePriorityIndex(_ source: String) -> Int {
         sourcePriority.firstIndex(of: source) ?? sourcePriority.count
     }
 
-    private static func slugify(_ name: String) -> String {
+    private nonisolated static func slugify(_ name: String) -> String {
         name.lowercased()
             .replacingOccurrences(of: " ", with: "-")
             .filter { $0.isLetter || $0.isNumber || $0 == "-" }
@@ -257,7 +268,7 @@ final class AutoEQFetcher {
 
     // MARK: - Catalog Cache
 
-    private func loadCatalogFromCache() -> [AutoEQCatalogEntry]? {
+    private nonisolated static func loadCatalogFromCache(logger: Logger) -> [AutoEQCatalogEntry]? {
         let url = Self.catalogCacheURL
         guard FileManager.default.fileExists(atPath: url.path) else { return nil }
         do {
@@ -269,7 +280,7 @@ final class AutoEQFetcher {
         }
     }
 
-    private func saveCatalogToCache(_ entries: [AutoEQCatalogEntry]) {
+    private nonisolated static func saveCatalogToCache(_ entries: [AutoEQCatalogEntry], logger: Logger) {
         let url = Self.catalogCacheURL
         do {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)

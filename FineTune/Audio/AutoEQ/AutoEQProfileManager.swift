@@ -26,6 +26,13 @@ final class AutoEQProfileManager {
     /// Normalized names for fuzzy search (parallel array with sortedEntries).
     private var normalizedNames: [String] = []
 
+    /// Lowercased names (parallel array with sortedEntries), so a search doesn't
+    /// lowercase every catalog name on each keystroke.
+    private var loweredNames: [String] = []
+
+    /// In-flight index build; superseded builds are cancelled.
+    @ObservationIgnored private var indexTask: Task<Void, Never>?
+
     init(loader: AutoEQProfileLoader = AutoEQProfileLoader(), fetcher: AutoEQFetcher? = nil) {
         self.loader = loader
         self.fetcher = fetcher ?? AutoEQFetcher()
@@ -36,10 +43,13 @@ final class AutoEQProfileManager {
             profiles[profile.id] = profile
         }
 
-        // Load catalog from cache/GitHub
+        // Load catalog from cache/GitHub. Rebuild the index on every catalog change,
+        // including the background GitHub refresh that lands after loadCatalog() returns.
+        self.fetcher.onCatalogUpdated = { [weak self] in
+            self?.rebuildSearchIndex()
+        }
         Task { @MainActor in
             await self.fetcher.loadCatalog()
-            self.rebuildSearchIndex()
         }
     }
 
@@ -128,10 +138,26 @@ final class AutoEQProfileManager {
             entries.append(entry)
         }
 
-        entries.sort { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        // Sorting ~6k names with a localized compare and normalizing them takes tens of
+        // milliseconds; do it off the main thread (the first build runs at launch).
+        let unsorted = entries
+        indexTask?.cancel()
+        indexTask = Task { @MainActor [weak self] in
+            let index = await Task.detached(priority: .utility) {
+                Self.buildSearchIndex(unsorted)
+            }.value
+            guard !Task.isCancelled, let self else { return }
+            self.sortedEntries = index.entries
+            self.normalizedNames = index.normalizedNames
+            self.loweredNames = index.loweredNames
+        }
+    }
 
-        sortedEntries = entries
-        normalizedNames = entries.map { Self.normalize($0.name) }
+    private nonisolated static func buildSearchIndex(
+        _ entries: [AutoEQCatalogEntry]
+    ) -> (entries: [AutoEQCatalogEntry], normalizedNames: [String], loweredNames: [String]) {
+        let sorted = entries.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        return (sorted, sorted.map { normalize($0.name) }, sorted.map { $0.name.lowercased() })
     }
 
     /// Fuzzy search across catalog entry names with relevance ranking.
@@ -145,7 +171,7 @@ final class AutoEQProfileManager {
         scored.reserveCapacity(200)
 
         for i in 0..<sortedEntries.count {
-            let loweredName = sortedEntries[i].name.lowercased()
+            let loweredName = loweredNames[i]
             let normalizedName = normalizedNames[i]
 
             let score = Self.matchScore(
@@ -256,7 +282,7 @@ final class AutoEQProfileManager {
 
     // MARK: - Normalization
 
-    private static func normalize(_ string: String) -> String {
+    private nonisolated static func normalize(_ string: String) -> String {
         var result = ""
         result.reserveCapacity(string.count)
         for char in string.unicodeScalars {
