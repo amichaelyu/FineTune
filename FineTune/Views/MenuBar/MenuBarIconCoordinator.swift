@@ -20,6 +20,9 @@ final class MenuBarIconCoordinator: MediaKeyIconFlashing {
     private var flashWorkItem: DispatchWorkItem?
     private var flashActiveSymbol: String?
     private var lastObservedDeviceID: AudioDeviceID?
+    /// Last state pushed to the button; lets `apply()` skip identical re-renders.
+    private var lastAppliedState: MenuBarIconState?
+    private weak var lastAppliedButton: NSStatusBarButton?
     private var started = false
 
     init(
@@ -108,9 +111,14 @@ final class MenuBarIconCoordinator: MediaKeyIconFlashing {
     private func apply() {
         guard let button = resolveButton() else { return }
         let state = computeState()
+        // Observation fires for any change to the tracked inputs (any device's volume,
+        // the device list, settings); most of those leave the icon unchanged.
+        if state == lastAppliedState, button === lastAppliedButton { return }
         guard let image = state.image.nsImage() else { return }
         addFadeTransition(to: button)
         button.image = image
+        lastAppliedState = state
+        lastAppliedButton = button
     }
 
     private func attemptInitialApply(retriesLeft: Int) {

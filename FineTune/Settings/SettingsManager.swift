@@ -86,8 +86,32 @@ nonisolated struct AppSettings: Codable, Equatable {
 @Observable
 @MainActor
 final class SettingsManager {
-    private var settings: Settings
-    private var saveTask: Task<Void, Never>?
+    /// Backing store. Not observed as a whole: reads and writes go through `settings`,
+    /// which registers observation per top-level field so a volume-slider write doesn't
+    /// invalidate every view that reads, say, `appSettings`.
+    @ObservationIgnored private var _settings: Settings
+    @ObservationIgnored private var saveTask: Task<Void, Never>?
+
+    /// Per-field observable view of `_settings`.
+    private var settings: FieldTrackedSettings { FieldTrackedSettings(owner: self) }
+
+    @MainActor
+    @dynamicMemberLookup
+    private struct FieldTrackedSettings {
+        let owner: SettingsManager
+
+        subscript<Value>(dynamicMember field: WritableKeyPath<Settings, Value>) -> Value {
+            get {
+                owner.access(keyPath: (\SettingsManager._settings).appending(path: field))
+                return owner._settings[keyPath: field]
+            }
+            nonmutating set {
+                owner.withMutation(keyPath: (\SettingsManager._settings).appending(path: field)) {
+                    owner._settings[keyPath: field] = newValue
+                }
+            }
+        }
+    }
     private let settingsURL: URL
     private let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "FineTune", category: "SettingsManager")
 
@@ -194,7 +218,7 @@ final class SettingsManager {
     init(directory: URL? = nil) {
         let baseDir = directory ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!.appendingPathComponent("FineTune")
         self.settingsURL = baseDir.appendingPathComponent("settings.json")
-        self.settings = Settings()
+        self._settings = Settings()
         loadFromDisk()
     }
 
@@ -875,8 +899,8 @@ final class SettingsManager {
 
         do {
             let data = try Data(contentsOf: settingsURL)
-            settings = try JSONDecoder().decode(Settings.self, from: data)
-            logger.debug("Loaded settings with \(self.settings.appVolumes.count) volumes, \(self.settings.appDeviceRouting.count) device routings, \(self.settings.appMutes.count) mutes, \(self.settings.appEQSettings.count) EQ settings")
+            _settings = try JSONDecoder().decode(Settings.self, from: data)
+            logger.debug("Loaded settings with \(self._settings.appVolumes.count) volumes, \(self._settings.appDeviceRouting.count) device routings, \(self._settings.appMutes.count) mutes, \(self._settings.appEQSettings.count) EQ settings")
         } catch {
             logger.error("Failed to load settings: \(error.localizedDescription)")
             // Backup corrupted file before resetting
@@ -884,7 +908,7 @@ final class SettingsManager {
             try? FileManager.default.removeItem(at: backupURL)  // Remove old backup if exists
             try? FileManager.default.copyItem(at: settingsURL, to: backupURL)
             logger.warning("Backed up corrupted settings to \(backupURL.lastPathComponent)")
-            settings = Settings()
+            _settings = Settings()
         }
     }
 
@@ -893,7 +917,7 @@ final class SettingsManager {
         saveTask = Task {
             try? await Task.sleep(for: .milliseconds(500))
             guard !Task.isCancelled else { return }
-            let snapshot = settings
+            let snapshot = _settings
             let url = settingsURL
             let data = try? JSONEncoder().encode(snapshot)
             guard let data else { return }
@@ -918,7 +942,7 @@ final class SettingsManager {
 
     private func writeToDisk() {
         do {
-            let data = try JSONEncoder().encode(settings)
+            let data = try JSONEncoder().encode(_settings)
             try Self.writeData(data, to: settingsURL)
 
             logger.debug("Saved settings")
