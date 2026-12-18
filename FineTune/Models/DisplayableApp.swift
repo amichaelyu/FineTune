@@ -56,11 +56,28 @@ enum DisplayableApp: Identifiable {
     }
 
     /// Loads the app icon from a bundle ID, or returns a generic placeholder.
+    /// Cached: views call this from `body` for every pinned-inactive and ignored app,
+    /// and each miss is a LaunchServices lookup plus an icon fetch.
     static func loadIcon(bundleID: String?) -> NSImage {
+        let key = (bundleID ?? "") as NSString
+        if let cached = iconCache.object(forKey: key) { return cached }
         if let bundleID,
            let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) {
-            return NSWorkspace.shared.icon(forFile: appURL.path)
+            let icon = NSWorkspace.shared.icon(forFile: appURL.path)
+            iconCache.setObject(icon, forKey: key)
+            return icon
         }
-        return NSWorkspace.shared.icon(for: .applicationBundle)
+        // Not installed (or no bundle ID): generic icon. Don't cache it under a real
+        // bundle ID so the real icon shows up once the app is installed.
+        let generic = NSWorkspace.shared.icon(for: .applicationBundle)
+        if bundleID == nil { iconCache.setObject(generic, forKey: key) }
+        return generic
     }
+
+    /// NSCache is thread-safe and evicts under memory pressure.
+    private nonisolated(unsafe) static let iconCache: NSCache<NSString, NSImage> = {
+        let cache = NSCache<NSString, NSImage>()
+        cache.countLimit = 128
+        return cache
+    }()
 }
