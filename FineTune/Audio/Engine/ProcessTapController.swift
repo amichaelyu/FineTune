@@ -153,6 +153,9 @@ final class ProcessTapController: ProcessTapControlling {
 
     /// Guard against re-entrant crossfade (ORCH-001)
     private var isSwitching = false
+    /// Bumped by each crossfade. A superseded crossfade must not touch the secondary tap
+    /// or crossfade state when it resumes, since both now belong to the newer switch.
+    private var switchGeneration: UInt64 = 0
     /// Cancellable crossfade task — cancelled when a new switch starts
     private var crossfadeTask: Task<Void, Error>?
     private var didLogEQBypassForMultichannel = false
@@ -721,7 +724,17 @@ final class ProcessTapController: ProcessTapControlling {
             return
         }
 
-        guard newDeviceUIDs != currentDeviceUIDs else { return }
+        guard newDeviceUIDs != currentDeviceUIDs else {
+            // Switched back to the current device while a crossfade away from it is in
+            // flight: cancel it so the app stays here instead of finishing the old switch.
+            if let crossfadeTask {
+                logger.info("[UPDATE] Switched back to current device — cancelling in-flight crossfade")
+                crossfadeTask.cancel()
+                self.crossfadeTask = nil
+            }
+            targetDeviceUIDs = newDeviceUIDs
+            return
+        }
 
         let startTime = CFAbsoluteTimeGetCurrent()
         logger.info("[UPDATE] Switching \(self.app.name) to \(newDeviceUIDs.count) device(s)\(sourceDeviceDead ? " (source dead)" : "")")
@@ -896,8 +909,18 @@ final class ProcessTapController: ProcessTapControlling {
             cleanupSecondaryTap()
             crossfadeState.complete()
         }
+        switchGeneration &+= 1
+        let generation = switchGeneration
         isSwitching = true
-        defer { isSwitching = false }
+        defer {
+            if switchGeneration == generation { isSwitching = false }
+        }
+        /// Throws once this switch is cancelled or superseded. A sleep that already finished
+        /// still resumes after cancel(), so check after every await before touching state.
+        func ensureCurrent() throws {
+            try Task.checkCancellation()
+            guard switchGeneration == generation else { throw CancellationError() }
+        }
 
         logger.info("[CROSSFADE] Step 1: Reading device volumes for compensation")
 
@@ -920,7 +943,8 @@ final class ProcessTapController: ProcessTapControlling {
         // LIFE-004/005: Ensure secondary tap is cleaned up if crossfade fails or is cancelled
         var crossfadeCompleted = false
         defer {
-            if !crossfadeCompleted {
+            // If a newer switch has started, the secondary tap is its tap: leave it alone.
+            if !crossfadeCompleted && switchGeneration == generation {
                 logger.warning("[CROSSFADE] Cleaning up secondary tap after failure/cancellation")
                 cleanupSecondaryTap()
                 crossfadeState.complete()
@@ -934,6 +958,7 @@ final class ProcessTapController: ProcessTapControlling {
         let warmupMs = isBluetoothDestination ? 300 : 50
         logger.info("[CROSSFADE] Step 4: Waiting for secondary tap warmup (\(warmupMs)ms)...")
         try await Task.sleep(for: .milliseconds(UInt64(warmupMs)))
+        try ensureCurrent()
 
         // Transition to crossfading phase now that warmup sleep has elapsed
         crossfadeState.beginCrossfading()
@@ -945,6 +970,7 @@ final class ProcessTapController: ProcessTapControlling {
 
         while (!crossfadeState.isCrossfadeComplete || !crossfadeState.isWarmupComplete) && elapsedMs < timeoutMs {
             try await Task.sleep(for: .milliseconds(pollIntervalMs))
+            try ensureCurrent()
             elapsedMs += Int(pollIntervalMs)
         }
 
@@ -963,6 +989,7 @@ final class ProcessTapController: ProcessTapControlling {
         }
 
         try await Task.sleep(for: .milliseconds(10))
+        try ensureCurrent()
 
         logger.info("[CROSSFADE] Crossfade complete, promoting secondary")
 

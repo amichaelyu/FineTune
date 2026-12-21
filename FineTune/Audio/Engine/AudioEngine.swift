@@ -1348,11 +1348,15 @@ final class AudioEngine {
         }
         guard !tapsToSwitch.isEmpty else { return }
 
-        Task {
-            for (app, tap) in tapsToSwitch {
+        // Switch every app at once: one at a time, each Bluetooth crossfade (~0.5s) delays
+        // the next app, so apps audibly move over one by one.
+        for (app, tap) in tapsToSwitch {
+            Task {
                 do {
                     let preferredTapSourceUID = self.preferredTapSourceDeviceUID(forOutputUIDs: [targetUID], isFollowsDefault: true)
                     try await tap.switchDevice(to: targetUID, preferredTapSourceDeviceUID: preferredTapSourceUID)
+                    // A newer device change superseded this one; its own switch applies state.
+                    guard self.appDeviceRouting[app.id] == targetUID else { return }
                     self.applyTapOutputState(to: tap, for: app.id, deviceUIDs: [targetUID])
                     self.applyAutoEQToTap(tap)
                 } catch {
